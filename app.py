@@ -556,7 +556,7 @@ def build_gold_report_pdf():
     return buffer.getvalue()
 
 
-def build_crop_suitability_report_pdf(district=None, season=None):
+def build_crop_suitability_report_pdf(district=None, season=None, recommendation=None):
     from io import BytesIO
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import letter
@@ -569,7 +569,7 @@ def build_crop_suitability_report_pdf(district=None, season=None):
     results = compute_crop_suitability(district, season)
     top_crop = results[0][0] if results else "Rice"
     profile = soil_profile_for_district(district)
-    recommendation = generate_ai_recommendation(district, season, top_crop)
+    recommendation = recommendation or generate_ai_recommendation(district, season, top_crop)
 
     buffer = BytesIO()
     doc = SimpleDocTemplate(buffer, pagesize=letter, rightMargin=0.75 * inch, leftMargin=0.75 * inch, topMargin=0.6 * inch, bottomMargin=0.6 * inch)
@@ -771,6 +771,11 @@ def render_dashboard_home():
         with tabs[2]:
             st.dataframe(result["mapping"], use_container_width=True)
         with tabs[3]:
+            st.subheader("ETL transformation process")
+            st.dataframe(pd.DataFrame(result["etl_actions"]), use_container_width=True, hide_index=True)
+            st.subheader("Pipeline activity")
+            st.dataframe(pd.DataFrame(result["logs"]), use_container_width=True, hide_index=True)
+            st.subheader("Data quality checks")
             st.dataframe(pd.DataFrame(result["quality"]["checks"]), use_container_width=True)
         with tabs[4]:
             from agri_platform.services import generate_eda_summary
@@ -862,50 +867,223 @@ def render_crop_suitability_page():
             unsafe_allow_html=True,
         )
 
+    st.divider()
+    st.subheader("Download crop suitability report")
+    st.caption(f"Your report includes the crop ranking and field insights for {district} during {season}.")
+    st.download_button(
+        "Download Crop Suitability PDF",
+        data=build_crop_suitability_report_pdf(district, season, recommendation),
+        file_name="crop_suitability_report.pdf",
+        mime="application/pdf",
+        type="primary",
+    )
+
 
 def render_reports_page():
     st.header("Reports")
-    st.caption("Download structured PDF reports for dashboard analytics, gold-layer outputs, and crop suitability guidance.")
+    st.caption("Explore every uploaded data field, review EDA metrics, and download a detailed report.")
 
-    dashboard_pdf = build_dashboard_pdf()
-    gold_pdf = build_gold_report_pdf()
-    crop_pdf = build_crop_suitability_report_pdf()
+    pipeline_result = st.session_state.get("pipeline_result")
+    if pipeline_result:
+        from agri_platform.reporting import build_uploaded_eda_pdf
 
-    report_cols = st.columns(3)
-    with report_cols[0]:
-        st.markdown(
-            """
-            <div class="panel">
-                <div class="panel-title" style="font-size:1.3rem; color:#edf9f5;">Dashboard report</div>
-                <div style="margin-top:0.6rem; color:#b6d5dc;">Upload analytics with crop performance charts and summary insights.</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        st.download_button("Download Dashboard PDF", data=dashboard_pdf, file_name="dashboard_report.pdf", mime="application/pdf")
-    with report_cols[1]:
-        st.markdown(
-            """
-            <div class="panel">
-                <div class="panel-title" style="font-size:1.3rem; color:#edf9f5;">Gold layer data</div>
-                <div style="margin-top:0.6rem; color:#b6d5dc;">Feature-engineered and cleaned data export for downstream analysis.</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        st.download_button("Download Gold Layer PDF", data=gold_pdf, file_name="gold_layer_report.pdf", mime="application/pdf")
-    with report_cols[2]:
-        st.markdown(
-            """
-            <div class="panel">
-                <div class="panel-title" style="font-size:1.3rem; color:#edf9f5;">Crop suitability report</div>
-                <div style="margin-top:0.6rem; color:#b6d5dc;">District and season-specific crop recommendations with soil and rainfall evaluation.</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        st.download_button("Download Crop Suitability PDF", data=crop_pdf, file_name="crop_suitability_report.pdf", mime="application/pdf")
+        raw = pipeline_result.get("bronze", pipeline_result["silver"])
+        cleaned = pipeline_result["silver"]
+        quality = pipeline_result["quality"]
+        source_name = pipeline_result.get("source_name", "Uploaded dataset")
 
+        st.markdown(f"### Uploaded dataset: {source_name}")
+        st.caption("The report analyzes your original upload and compares it with the cleaned Silver-layer data.")
+        metric_cols = st.columns(6)
+        metric_cols[0].metric("Uploaded rows", f"{len(raw):,}")
+        metric_cols[1].metric("Columns", f"{len(raw.columns):,}")
+        metric_cols[2].metric("Missing cells", f"{int(raw.isna().sum().sum()):,}")
+        metric_cols[3].metric("Duplicate rows", f"{int(raw.duplicated().sum()):,}")
+        metric_cols[4].metric("Rows after ETL", f"{len(cleaned):,}")
+        metric_cols[5].metric("Quality score", f"{quality['score']:.1f}/100")
+
+        download_cols = st.columns(3)
+        with download_cols[0]:
+            st.download_button(
+                "Download detailed EDA PDF",
+                data=build_uploaded_eda_pdf(
+                    raw, cleaned, quality,
+                    pipeline_result.get("etl_actions", []), source_name,
+                ),
+                file_name="uploaded_dataset_eda_report.pdf",
+                mime="application/pdf",
+                use_container_width=True,
+            )
+        with download_cols[1]:
+            st.download_button(
+                "Download original data CSV",
+                data=raw.to_csv(index=False).encode("utf-8-sig"),
+                file_name="uploaded_data_original.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+        with download_cols[2]:
+            st.download_button(
+                "Download cleaned data CSV",
+                data=cleaned.to_csv(index=False).encode("utf-8-sig"),
+                file_name="uploaded_data_cleaned.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+
+        with st.expander("Full uploaded dataset", expanded=True):
+            st.dataframe(raw, use_container_width=True, height=600)
+
+        st.subheader("Dataset profile and descriptive metrics")
+        profile_col, stats_col = st.columns([1, 1.5])
+        with profile_col:
+            st.markdown("#### Column profile")
+            st.dataframe(
+                pipeline_result["column_profile"],
+                use_container_width=True,
+                hide_index=True,
+            )
+        with stats_col:
+            st.markdown("#### Statistics across all columns")
+            st.dataframe(
+                raw.describe(include="all").transpose(),
+                use_container_width=True,
+            )
+
+        st.subheader("Exploratory data analysis")
+        numeric_columns = raw.select_dtypes(include="number").columns.tolist()
+        categorical_columns = raw.select_dtypes(exclude="number").columns.tolist()
+
+        st.markdown("#### Missing values by column")
+        missing_profile = pipeline_result["column_profile"].sort_values(
+            "missing", ascending=False
+        )
+        missing_chart = px.bar(
+            missing_profile,
+            x="column",
+            y="missing",
+            color="missing_pct",
+            color_continuous_scale=["#22c55e", "#f59e0b", "#ef4444"],
+            title="Missing cell count and percentage",
+            template="plotly_dark",
+        )
+        missing_chart.update_layout(
+            xaxis_title="Column",
+            yaxis_title="Missing cells",
+            xaxis_tickangle=-35,
+            coloraxis_colorbar_title="Missing %",
+        )
+        st.plotly_chart(missing_chart, use_container_width=True)
+
+        if numeric_columns:
+            st.markdown("#### Numeric distributions")
+            st.dataframe(
+                raw[numeric_columns].describe().transpose(),
+                use_container_width=True,
+            )
+            for start in range(0, len(numeric_columns), 2):
+                chart_cols = st.columns(2)
+                for offset, column in enumerate(numeric_columns[start:start + 2]):
+                    chart = px.histogram(
+                        raw,
+                        x=column,
+                        nbins=30,
+                        marginal="box",
+                        color_discrete_sequence=[
+                            ["#38bdf8", "#a78bfa", "#34d399", "#fb923c"][
+                                (start + offset) % 4
+                            ]
+                        ],
+                        title=f"{column} — distribution and spread",
+                        template="plotly_dark",
+                    )
+                    chart.update_layout(
+                        xaxis_title=column,
+                        yaxis_title="Record count",
+                        bargap=0.08,
+                    )
+                    chart_cols[offset].plotly_chart(chart, use_container_width=True)
+
+            if len(numeric_columns) > 1:
+                correlation = raw[numeric_columns].corr()
+                heatmap = px.imshow(
+                    correlation,
+                    text_auto=".2f",
+                    aspect="auto",
+                    color_continuous_scale=["#ef4444", "#172554", "#22c55e"],
+                    zmin=-1,
+                    zmax=1,
+                    title="Numeric feature correlation matrix",
+                    template="plotly_dark",
+                    height=max(500, min(1200, 250 + len(numeric_columns) * 32)),
+                )
+                st.plotly_chart(heatmap, use_container_width=True)
+                scatter_columns = numeric_columns[:8]
+                scatter_data = raw[scatter_columns]
+                if len(scatter_data) > 2000:
+                    scatter_data = scatter_data.sample(2000, random_state=42)
+                scatter_matrix = px.scatter_matrix(
+                    scatter_data,
+                    dimensions=scatter_columns,
+                    title="Pairwise numeric relationships (up to 8 fields)",
+                    color_discrete_sequence=["#2dd4bf"],
+                    template="plotly_dark",
+                )
+                scatter_matrix.update_traces(
+                    diagonal_visible=False,
+                    showupperhalf=False,
+                    marker={"size": 4, "opacity": 0.55},
+                )
+                st.plotly_chart(scatter_matrix, use_container_width=True)
+        else:
+            st.info("No numeric columns were found, so numeric distribution and correlation charts are unavailable.")
+
+        if categorical_columns:
+            st.markdown("#### Categorical distributions")
+            for start in range(0, len(categorical_columns), 2):
+                chart_cols = st.columns(2)
+                for offset, column in enumerate(categorical_columns[start:start + 2]):
+                    counts = (
+                        raw[column].astype("string").fillna("(Missing)")
+                        .value_counts().head(20).rename_axis("Category")
+                        .reset_index(name="Records")
+                    )
+                    chart = px.bar(
+                        counts,
+                        x="Category",
+                        y="Records",
+                        color="Records",
+                        color_continuous_scale=["#38bdf8", "#8b5cf6", "#f472b6"],
+                        title=f"{column} — top 20 values",
+                        template="plotly_dark",
+                    )
+                    chart.update_layout(xaxis_tickangle=-35)
+                    chart_cols[offset].plotly_chart(chart, use_container_width=True)
+
+        st.subheader("ETL and quality results")
+        etl_col, quality_col = st.columns([1.2, 1])
+        with etl_col:
+            st.markdown("#### Applied transformation steps")
+            st.dataframe(
+                pd.DataFrame(pipeline_result.get("etl_actions", [])),
+                use_container_width=True,
+                hide_index=True,
+            )
+        with quality_col:
+            st.markdown("#### Validation checks")
+            st.dataframe(
+                pd.DataFrame(quality["checks"]),
+                use_container_width=True,
+                hide_index=True,
+            )
+        with st.expander("Full pipeline activity log"):
+            st.dataframe(
+                pd.DataFrame(pipeline_result.get("logs", [])),
+                use_container_width=True,
+                hide_index=True,
+            )
+    else:
+        st.info("Upload a dataset and run the Agentic Pipeline from Home to see its complete report and EDA here.")
 
 def render_api_page():
     from agri_platform.services import llm_status, generate_text, geocode_place, get_weather, get_soil

@@ -37,6 +37,7 @@ def run_pipeline(path, auto_repair=True):
     gold_path=save_layer(gold,"gold",run_id)
     log("Feature Engineering Agent","complete",f"Created {len(feature_actions)} domain interaction features")
     log("Storage","complete",f"Silver: {silver_path.name}; Gold: {gold_path.name}")
-    return {"run_id":run_id,"profile":profile,"column_profile":col_profile,
+    return {"run_id":run_id,"source_name":Path(path).name,"bronze":raw,
+            "profile":profile,"column_profile":col_profile,
             "mapping":mapping,"silver":cleaned,"gold":gold,"quality":quality,
             "etl_actions":actions,"feature_actions":feature_actions,"logs":logs}
