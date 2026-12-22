@@ -64,6 +64,7 @@ def _has_real_api_key(name: str) -> bool:
 
 
 def llm_status():
+    load_dotenv()
     return {"Gemini configured": _has_real_api_key("GEMINI_API_KEY"),
             "Groq configured": _has_real_api_key("GROQ_API_KEY"),
             "Primary provider": "Gemini", "Fallback provider": "Groq"}
@@ -85,7 +86,17 @@ def _fallback_agri_response(prompt: str):
     }
 
 
+def build_chat_prompt(messages, prompt: str):
+    recent_messages = [message for message in messages[-10:] if not message.get("error")]
+    conversation = "\n".join(
+        f"{'Farmer' if message['role'] == 'user' else 'Assistant'}: {message['content']}"
+        for message in recent_messages
+    )
+    return f"Recent conversation:\n{conversation}\n\nFarmer's latest question:\n{prompt}"
+
+
 def generate_text(prompt: str, system_instruction: str = "You are an expert agricultural data engineer."):
+    load_dotenv()
     errors = []
     if _has_real_api_key("GEMINI_API_KEY"):
         try:
@@ -186,3 +197,41 @@ def get_soil(latitude: float, longitude: float):
     r = requests.get("https://rest.isric.org/soilgrids/v2.0/properties/query", params=params, timeout=30)
     r.raise_for_status()
     return r.json()
+
+
+def soil_to_dataframe(payload):
+    if not isinstance(payload, dict):
+        return pd.DataFrame()
+
+    layer_groups = []
+    properties = payload.get("properties")
+    if isinstance(properties, dict) and isinstance(properties.get("layers"), list):
+        layer_groups.append(properties["layers"])
+
+    for feature in payload.get("features", []):
+        feature_properties = feature.get("properties", {}) if isinstance(feature, dict) else {}
+        if isinstance(feature_properties, dict) and isinstance(feature_properties.get("layers"), list):
+            layer_groups.append(feature_properties["layers"])
+
+    rows = []
+    for layers in layer_groups:
+        for layer in layers:
+            if not isinstance(layer, dict):
+                continue
+            unit_measure = layer.get("unit_measure")
+            unit_measure = unit_measure if isinstance(unit_measure, dict) else {}
+            for depth in layer.get("depths", []):
+                if not isinstance(depth, dict):
+                    continue
+                values = depth.get("values")
+                if not isinstance(values, dict):
+                    continue
+                row = {
+                    "property": layer.get("name"),
+                    "depth": depth.get("label"),
+                    "unit": unit_measure.get("mapped_units") or unit_measure.get("target_units"),
+                }
+                row.update(values)
+                rows.append(row)
+
+    return pd.DataFrame(rows)

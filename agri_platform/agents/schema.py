@@ -1,8 +1,8 @@
 import re
 ALIASES = {
-    "nitrogen": ["n", "nitrogen", "soil_n", "nitrogen_content"],
-    "phosphorus": ["p", "phosphorus", "phosphorous", "soil_p"],
-    "potassium": ["k", "potassium", "soil_k"],
+    "nitrogen": ["n", "nitrogen", "soil_n", "nitrogen_content", "N"],
+    "phosphorus": ["p", "phosphorus", "phosphorous", "soil_p", "P", "phosphorus_content"],
+    "potassium": ["k", "potassium", "soil_k", "potassium_content", "K", "potash", "potassium_level"],
     "ph": ["ph", "soil_ph", "ph_value"],
     "temperature": ["temperature", "temp", "avg_temp"],
     "humidity": ["humidity", "relative_humidity"],

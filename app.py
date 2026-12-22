@@ -424,19 +424,28 @@ def compute_crop_suitability(district, season, data_path=None):
     return results
 
 
-def generate_ai_recommendation(district, season, top_crop):
+def generate_ai_recommendation(district, season, selected_crops):
+    if isinstance(selected_crops, str):
+        selected_crops = [selected_crops]
+    selected_crops = [str(crop).strip() for crop in selected_crops if str(crop).strip()]
+    if not selected_crops:
+        raise ValueError("At least one crop must be selected")
+
+    crop_list = ", ".join(selected_crops)
     try:
         from agri_platform.services import generate_text
 
         prompt = (
             f"Provide a concise agronomy recommendation for {district} during {season}. "
-            f"The best supported crop is {top_crop}. Include ideal soil pH, rainfall pattern, and practical field actions in 3 bullet points in plain text."
+            f"Give crop-specific advice for {crop_list}, including why it may suit this context, "
+            "ideal soil pH and rainfall needs, practical field actions, and a key risk. "
+            "Return 3 concise bullet points in plain text and avoid unsupported certainty."
         )
         answer = generate_text(prompt, system_instruction="You are an expert agriculture advisor for Indian farmers.")
         return answer["text"].strip()
     except Exception:
         return (
-            f"For {district} in the {season} season, {top_crop} is the most suitable option. Maintain soil pH in the 6.2-7.0 range, "
+            f"For {district} in the {season} season, prioritize {crop_list}. Maintain soil pH in the 6.2-7.0 range, "
             "target moderate rainfall and avoid waterlogging, and use balanced nutrient management with timely weeding and irrigation."
         )
 
@@ -556,7 +565,12 @@ def build_gold_report_pdf():
     return buffer.getvalue()
 
 
-def build_crop_suitability_report_pdf(district=None, season=None, recommendation=None):
+def build_crop_suitability_report_pdf(
+    district=None,
+    season=None,
+    selected_results=None,
+    recommendations=None,
+):
     from io import BytesIO
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import letter
@@ -566,10 +580,14 @@ def build_crop_suitability_report_pdf(district=None, season=None, recommendation
 
     district = district or st.session_state.get("district_filter", "Pune")
     season = season or st.session_state.get("season_filter", "Kharif")
-    results = compute_crop_suitability(district, season)
-    top_crop = results[0][0] if results else "Rice"
+    results = (
+        compute_crop_suitability(district, season)
+        if selected_results is None
+        else selected_results
+    )
+    selected_crops = [crop for crop, _ in results]
     profile = soil_profile_for_district(district)
-    recommendation = recommendation or generate_ai_recommendation(district, season, top_crop)
+    recommendations = recommendations or {}
 
     buffer = BytesIO()
     doc = SimpleDocTemplate(buffer, pagesize=letter, rightMargin=0.75 * inch, leftMargin=0.75 * inch, topMargin=0.6 * inch, bottomMargin=0.6 * inch)
@@ -583,7 +601,7 @@ def build_crop_suitability_report_pdf(district=None, season=None, recommendation
     story.append(Spacer(1, 0.15 * inch))
     metric_table = Table([
         ["Metric", "Value"],
-        ["Recommended crop", top_crop],
+        ["Selected crops", ", ".join(selected_crops)],
         ["Soil pH", f"{profile['soil_ph']:.1f} (ideal)"],
         ["Rainfall", f"{profile['rainfall']} mm"],
         ["Temperature", f"{profile['temperature']}°C"],
@@ -596,7 +614,7 @@ def build_crop_suitability_report_pdf(district=None, season=None, recommendation
     ]))
     story.append(metric_table)
     story.append(Spacer(1, 0.25 * inch))
-    story.append(Paragraph("Suitability ranking", section_style))
+    story.append(Paragraph("Selected crop suitability ranking", section_style))
     rank_rows = [["Rank", "Crop", "Suitability %"]]
     for idx, (crop, score) in enumerate(results, start=1):
         rank_rows.append([str(idx), crop, f"{score}%"])
@@ -609,8 +627,36 @@ def build_crop_suitability_report_pdf(district=None, season=None, recommendation
     ]))
     story.append(rank_table)
     story.append(Spacer(1, 0.25 * inch))
-    story.append(Paragraph("AI recommendation", section_style))
-    story.append(Paragraph(recommendation, normal_style))
+    for idx, (crop, score) in enumerate(results, start=1):
+        story.append(Paragraph(
+            f"Crop {idx}: {crop} ({score}% suitability)",
+            section_style,
+        ))
+        crop_details = Table([
+            ["Detail", "Value"],
+            ["District and season", f"{district} | {season}"],
+            ["Soil pH profile", f"{profile['soil_ph']:.1f}"],
+            ["Rainfall profile", f"{profile['rainfall']} mm"],
+            ["Temperature profile", f"{profile['temperature']}°C"],
+        ], colWidths=[2.2 * inch, 2.5 * inch])
+        crop_details.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#EEF9F5")),
+            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#8BC9B5")),
+            ("FONTNAME", (0, 0), (-1, -1), "Helvetica"),
+            ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ]))
+        story.append(crop_details)
+        story.append(Spacer(1, 0.1 * inch))
+        story.append(Paragraph("AI recommendation", section_style))
+        recommendation = recommendations.get(crop) or generate_ai_recommendation(
+            district, season, crop
+        )
+        story.append(Paragraph(
+            str(recommendation).replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;").replace("\n", "<br/>"),
+            normal_style,
+        ))
+        story.append(Spacer(1, 0.25 * inch))
     doc.build(story)
     return buffer.getvalue()
 
@@ -665,7 +711,8 @@ def render_dashboard_home():
     rainfall_col = next((c for c in df.columns if str(c).lower() in {"annual_rainfall", "rainfall"}), None)
     state_col = next((c for c in df.columns if str(c).lower() in {"state", "state_name"}), None)
 
-    avg_yield = float(df[yield_col].mean()) if yield_col else 0
+    yield_values = pd.to_numeric(df[yield_col], errors="coerce") if yield_col else pd.Series(dtype="float64")
+    avg_yield = float(yield_values.mean()) if yield_values.notna().any() else 0
     total_rows = len(df)
     crop_count = df[crop_col].nunique() if crop_col else 0
     state_count = df[state_col].nunique() if state_col else 0
@@ -810,9 +857,11 @@ def render_crop_suitability_page():
     st.session_state.season_filter = season
 
     results = compute_crop_suitability(district, season)
-    top_crop = results[0][0] if results else "Rice"
+    selection_key = f"crop_selection::{district}::{season}"
+    if selection_key not in st.session_state:
+        st.session_state[selection_key] = [results[0][0]] if results else []
+
     profile = soil_profile_for_district(district)
-    recommendation = generate_ai_recommendation(district, season, top_crop)
 
     left_col, right_col = st.columns([1.7, 1])
     with left_col:
@@ -827,24 +876,63 @@ def render_crop_suitability_page():
             """,
             unsafe_allow_html=True,
         )
-        st.markdown(f"<div style='font-size:1.5rem; font-weight:800; margin-top:1rem; color:#edf9f5;'>Top suitable crops for {district} ({season})</div>", unsafe_allow_html=True)
+        st.markdown(f"<div style='font-size:1.5rem; font-weight:800; margin-top:1rem; color:#edf9f5;'>Suitable crops for {district} ({season})</div>", unsafe_allow_html=True)
+        selected_crops = []
         for idx, (crop, score) in enumerate(results, start=1):
-            st.markdown(
-                f"""
-                <div style="display:grid; grid-template-columns:32px 1fr 60px; gap:0.7rem; align-items:center; margin-top:1rem;">
-                    <div style="width:32px; height:32px; border-radius:12px; background:linear-gradient(180deg, rgba(27,108,89,0.9), rgba(5,60,71,0.7)); color:#ecfff8; font-weight:800; display:flex; align-items:center; justify-content:center;">{idx}</div>
-                    <div>
-                        <div style="font-weight:700; color:#e7f7ff; font-size:1.04rem;">{crop}</div>
-                        <div style="width:100%; height:10px; background:rgba(255,255,255,0.12); border-radius:999px; overflow:hidden; margin-top:0.35rem;">
-                            <div style="height:100%; width:{score}%; border-radius:999px; background:linear-gradient(90deg, #36d399, #4db9ff);"></div>
+            crop_col, checkbox_col = st.columns([5, 1])
+            with crop_col:
+                st.markdown(
+                    f"""
+                    <div style="display:grid; grid-template-columns:32px 1fr 60px; gap:0.7rem; align-items:center; margin-top:0.6rem;">
+                        <div style="width:32px; height:32px; border-radius:12px; background:linear-gradient(180deg, rgba(27,108,89,0.9), rgba(5,60,71,0.7)); color:#ecfff8; font-weight:800; display:flex; align-items:center; justify-content:center;">{idx}</div>
+                        <div>
+                            <div style="font-weight:700; color:#e7f7ff; font-size:1.04rem;">{crop}</div>
+                            <div style="width:100%; height:10px; background:rgba(255,255,255,0.12); border-radius:999px; overflow:hidden; margin-top:0.35rem;">
+                                <div style="height:100%; width:{score}%; border-radius:999px; background:linear-gradient(90deg, #36d399, #4db9ff);"></div>
+                            </div>
                         </div>
+                        <div style="text-align:right; color:#d7fff0; font-weight:800;">{score}%</div>
                     </div>
-                    <div style="text-align:right; color:#d7fff0; font-weight:800;">{score}%</div>
-                </div>
-                """,
-                unsafe_allow_html=True,
+                    """,
+                    unsafe_allow_html=True,
+                )
+            with checkbox_col:
+                selected = st.checkbox(
+                    crop,
+                    label_visibility="collapsed",
+                    value=crop in st.session_state[selection_key],
+                    key=f"crop_select::{district}::{season}::{crop}",
+                )
+                if selected:
+                    selected_crops.append(crop)
+
+        selected_results = [
+            (crop, score)
+            for crop, score in results
+            if crop in selected_crops
+        ]
+        st.session_state[selection_key] = selected_crops
+
+        selected_recommendations = {}
+        if not selected_results:
+            st.warning("Select at least one crop to generate its recommendation and report.")
+        else:
+            recommendation_cache = st.session_state.setdefault(
+                "crop_recommendations", {}
             )
-        st.success(f"{top_crop} is the most suitable crop for {district} in the {season} season.")
+            for crop, _ in selected_results:
+                cache_key = f"{district}::{season}::{crop}"
+                if cache_key not in recommendation_cache:
+                    recommendation_cache[cache_key] = generate_ai_recommendation(
+                        district, season, crop
+                    )
+                selected_recommendations[crop] = recommendation_cache[cache_key]
+
+        if selected_results:
+            selected_summary = ", ".join(
+                f"{crop} ({score}%)" for crop, score in selected_results
+            )
+            st.success(f"Selected for recommendation: {selected_summary}")
 
     with right_col:
         st.markdown(
@@ -860,22 +948,49 @@ def render_crop_suitability_page():
                     <div class="mini-stat"><div class="label">Soil condition</div><div class="value">Ideal</div></div>
                 </div>
                 <div style="margin-top:1rem; background:rgba(142, 228, 182, 0.08); border:1px solid rgba(142, 228, 182, 0.18); border-radius:14px; padding:0.9rem; color:#eafef6; font-weight:600; line-height:1.5;">
-                    {recommendation}
+                    Details and recommendations are provided separately for each selected crop.
                 </div>
             </div>
             """,
             unsafe_allow_html=True,
         )
 
+    if selected_results:
+        st.subheader("Selected crop details and recommendations")
+        for idx, (crop, score) in enumerate(selected_results, start=1):
+            with st.container(border=True):
+                st.markdown(f"### {idx}. {crop}")
+                detail_cols = st.columns(5)
+                detail_cols[0].metric("Suitability", f"{score}%")
+                detail_cols[1].metric("District", district)
+                detail_cols[2].metric("Season", season)
+                detail_cols[3].metric("Soil pH", f"{profile['soil_ph']:.1f}")
+                detail_cols[4].metric("Rainfall", f"{profile['rainfall']} mm")
+                st.markdown("**AI recommendation**")
+                st.markdown(selected_recommendations[crop])
+
     st.divider()
     st.subheader("Download crop suitability report")
-    st.caption(f"Your report includes the crop ranking and field insights for {district} during {season}.")
+    st.caption(
+        f"Your report includes only the selected crop ranking, selected crop details, "
+        f"and AI recommendation for {district} during {season}."
+    )
     st.download_button(
         "Download Crop Suitability PDF",
-        data=build_crop_suitability_report_pdf(district, season, recommendation),
+        data=(
+            build_crop_suitability_report_pdf(
+                district,
+                season,
+                selected_results,
+                selected_recommendations,
+            )
+            if selected_results
+            else b""
+        ),
         file_name="crop_suitability_report.pdf",
         mime="application/pdf",
         type="primary",
+        disabled=not selected_results,
     )
 
 
@@ -1086,7 +1201,35 @@ def render_reports_page():
         st.info("Upload a dataset and run the Agentic Pipeline from Home to see its complete report and EDA here.")
 
 def render_api_page():
-    from agri_platform.services import llm_status, generate_text, geocode_place, get_weather, get_soil
+    from agri_platform.services import (
+        build_chat_prompt,
+        generate_text,
+        geocode_place,
+        get_soil,
+        get_weather,
+        llm_status,
+        soil_to_dataframe,
+    )
+
+    def display_soil_profile(soil):
+        st.subheader("SoilGrids topsoil profile (0–5 cm)")
+        soil_df = soil_to_dataframe(soil)
+        if soil_df.empty:
+            st.json(soil)
+            st.info("SoilGrids returned no layer values that can be exported as a table.")
+            return
+
+        location = st.session_state.get("agri_location", {})
+        soil_df.insert(0, "location", location.get("name"))
+        soil_df.insert(1, "latitude", location.get("latitude"))
+        soil_df.insert(2, "longitude", location.get("longitude"))
+        st.dataframe(soil_df, use_container_width=True)
+        st.download_button(
+            "Download soil profile CSV",
+            soil_df.to_csv(index=False).encode("utf-8"),
+            "soilgrids_profile.csv",
+            "text/csv",
+        )
 
     st.header("🌍 Live Agriculture Intelligence APIs")
     st.caption("Gemini → Groq fallback • Open-Meteo weather • SoilGrids soil profile")
@@ -1120,8 +1263,7 @@ def render_api_page():
                     with st.spinner("Querying SoilGrids..."):
                         soil = get_soil(location["latitude"], location["longitude"])
                         st.session_state["agri_soil"] = soil
-                        st.subheader("SoilGrids topsoil profile (0–5 cm)")
-                        st.json(soil)
+                        display_soil_profile(soil)
                 except Exception as soil_error:
                     st.warning("SoilGrids response unavailable right now. Details: " + str(soil_error)[:250])
             except Exception as exc:
@@ -1132,29 +1274,111 @@ def render_api_page():
             if st.session_state.get("agri_weather"):
                 st.json(st.session_state["agri_weather"].get("current", {}))
             if st.session_state.get("agri_soil"):
-                st.json(st.session_state["agri_soil"])
+                display_soil_profile(st.session_state["agri_soil"])
 
     with api_tab2:
-        prompt = st.text_area("Ask an agriculture question", placeholder="Example: Explain how rainfall, temperature and soil pH affect crop selection in this region.")
-        if st.button("Ask Gemini / Groq", disabled=not bool(prompt.strip())):
-            try:
-                with st.spinner("Calling primary LLM; backup will be used automatically if needed..."):
-                    answer = generate_text(prompt)
-                st.success(f"Answered by {answer['provider']} ({answer['model']})")
-                st.markdown(answer["text"])
-            except Exception as exc:
-                st.error(str(exc))
+        messages = st.session_state.setdefault("ai_assistant_messages", [])
+        configured_providers = [
+            provider for provider, configured in (
+                ("Gemini", status["Gemini configured"]),
+                ("Groq", status["Groq configured"]),
+            ) if configured
+        ]
+        if configured_providers:
+            st.caption("Live LLM configured: " + " → ".join(configured_providers))
+        else:
+            st.warning("No live LLM API key is configured. The local agronomy fallback will be used.")
+
+        if st.button("Clear conversation", key="clear_ai_assistant"):
+            st.session_state["ai_assistant_messages"] = []
+            st.rerun()
+
+        if not messages:
+            with st.chat_message("assistant"):
+                st.markdown("Ask me about crops, soil, rainfall, seasons, or agricultural data.")
+
+        for message in messages:
+            with st.chat_message(message["role"]):
+                if message.get("error"):
+                    st.error(message["content"])
+                else:
+                    st.markdown(message["content"])
+                    if message.get("provider") == "Local fallback":
+                        st.warning("This reply came from the local fallback, not a live LLM.")
+                    elif message.get("provider"):
+                        st.caption(f"Answered by {message['provider']} ({message['model']})")
+
+        prompt = st.chat_input("Ask an agriculture question")
+        if prompt:
+            full_prompt = build_chat_prompt(messages, prompt)
+            messages.append({"role": "user", "content": prompt})
+            with st.chat_message("user"):
+                st.markdown(prompt)
+
+            with st.chat_message("assistant"):
+                try:
+                    with st.spinner("Ask anything you anthing you want about crops, soil, rainfall, seasons, or agricultural data..."):
+                        answer = generate_text(
+                            full_prompt,
+                            system_instruction=(
+                                "You are a helpful agricultural assistant for Indian farmers. "
+                                "Give practical, clear advice. State uncertainty and avoid inventing "
+                                "local measurements or guaranteed outcomes."
+                            ),
+                        )
+                    assistant_message = {
+                        "role": "assistant",
+                        "content": answer["text"].strip(),
+                        "provider": answer["provider"],
+                        "model": answer["model"],
+                    }
+                    if answer.get("status") == "fallback":
+                        assistant_message["provider"] = "Local fallback"
+                    st.markdown(assistant_message["content"])
+                    if assistant_message["provider"] == "Local fallback":
+                        st.warning("This reply came from the local fallback, not a live LLM.")
+                    else:
+                        st.caption(
+                            f"Answered by {assistant_message['provider']} "
+                            f"({assistant_message['model']})"
+                        )
+                except Exception as exc:
+                    assistant_message = {
+                        "role": "assistant",
+                        "content": f"Could not get an LLM response: {exc}",
+                        "error": True,
+                    }
+                    st.error(assistant_message["content"])
+            messages.append(assistant_message)
+            st.rerun()
 
 
 def render_about_page():
     st.header("About")
     st.markdown(
-        """
-        This platform brings together agricultural data, crop suitability intelligence, weather and soil insights, and structured reporting in one streamlined workflow.
-        It is designed to help farmers, agronomists, and analysts make better field decisions using local and live data.
-        """
+        "### About AgriAgent\n\n"
+        "AgriAgent is an intelligent agricultural decision-support platform that brings "
+        "crop suitability analysis, weather and soil insights, agricultural data, and "
+        "structured reporting into one streamlined workflow. It helps farmers, "
+        "agronomists, and analysts make informed field-level decisions using both "
+        "local datasets and live information."
     )
-    st.info("The application uses the Indian crop production dataset, live weather APIs, and AI recommendations to support practical crop planning.")
+    st.markdown(
+        "**Developed by — AIDS Department**\n\n"
+        "- Satyam Dubey\n"
+        "- Shravan Shivane\n"
+        "- Anand Tandale"
+    )
+    st.markdown(
+        "**Academic Guidance**\n\n"
+        "Dr. Anu Malhan\n\n"
+        "Head, Department of Information Technology Engineering\n"
+        "NHITM, Thane"
+    )
+    st.info(
+        "AgriAgent combines the Indian crop production dataset, live weather APIs, "
+        "and AI-powered recommendations to support practical and sustainable crop planning."
+    )
 
 
 # Main app routing

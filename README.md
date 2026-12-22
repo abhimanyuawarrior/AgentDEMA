@@ -7,7 +7,7 @@ A modular starter implementation of the uploaded workflow: profiling → schema 
 - Data profiling: schema, missingness, duplicates, cardinality and memory
 - Agricultural semantic schema mapping with confidence and review flags
 - Bronze raw-file preservation
-- Conservative, auditable ETL repairs
+- Conservative, auditable ETL repairs: numeric missing values use the column median, while categorical missing values use `Unknown`
 - Validation score and quality checks
 - Silver and Gold CSV layers
 - Feature engineering for weather interactions and numeric normalization
