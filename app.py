@@ -674,6 +674,23 @@ def get_dashboard_dataset():
     return pd.DataFrame()
 
 
+def ensure_default_pipeline():
+    if st.session_state.get("pipeline_result"):
+        return
+
+    default_path = get_default_data_path()
+    if not default_path.exists():
+        return
+
+    try:
+        with st.spinner("Preparing the included Indian crop dataset..."):
+            st.session_state["pipeline_result"] = run_pipeline(
+                str(default_path), auto_repair=True
+            )
+    except Exception as exc:
+        st.error(f"Could not process the included dataset: {exc}")
+
+
 def render_dashboard_home():
     st.markdown(
         """
@@ -699,6 +716,7 @@ def render_dashboard_home():
     )
 
     st.markdown("<div style='margin-top:1.2rem;'></div>", unsafe_allow_html=True)
+    ensure_default_pipeline()
     df = get_dashboard_dataset()
 
     if df.empty:
